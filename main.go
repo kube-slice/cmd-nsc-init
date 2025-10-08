@@ -22,33 +22,25 @@ package main
 import (
 	"context"
 	"crypto/md5"
-	"crypto/tls"
 	"encoding/hex"
 	"fmt"
+	"google.golang.org/grpc/credentials/insecure"
 	"io/ioutil"
 	"net/url"
 	"os"
 	"os/signal"
 	"strings"
 	"syscall"
-        "time"
+	"time"
 
 	nested "github.com/antonfisher/nested-logrus-formatter"
 	"github.com/edwarnicke/grpcfd"
 	"github.com/kelseyhightower/envconfig"
-	"github.com/sirupsen/logrus"
-	"github.com/spiffe/go-spiffe/v2/spiffetls/tlsconfig"
-	"github.com/spiffe/go-spiffe/v2/svid/x509svid"
-	"github.com/spiffe/go-spiffe/v2/workloadapi"
-	"google.golang.org/grpc"
-	"google.golang.org/grpc/credentials"
-
 	"github.com/networkservicemesh/api/pkg/api/networkservice"
 	kernelmech "github.com/networkservicemesh/api/pkg/api/networkservice/mechanisms/kernel"
 	vfiomech "github.com/networkservicemesh/api/pkg/api/networkservice/mechanisms/vfio"
 	"github.com/networkservicemesh/sdk-sriov/pkg/networkservice/common/mechanisms/vfio"
 	sriovtoken "github.com/networkservicemesh/sdk-sriov/pkg/networkservice/common/token"
-	"github.com/networkservicemesh/sdk/pkg/networkservice/common/authorize"
 	"github.com/networkservicemesh/sdk/pkg/networkservice/common/begin"
 	"github.com/networkservicemesh/sdk/pkg/networkservice/common/clientinfo"
 	"github.com/networkservicemesh/sdk/pkg/networkservice/common/excludedprefixes"
@@ -64,9 +56,9 @@ import (
 	"github.com/networkservicemesh/sdk/pkg/tools/log/logruslogger"
 	"github.com/networkservicemesh/sdk/pkg/tools/nsurl"
 	"github.com/networkservicemesh/sdk/pkg/tools/opentelemetry"
-	"github.com/networkservicemesh/sdk/pkg/tools/spiffejwt"
-	"github.com/networkservicemesh/sdk/pkg/tools/token"
 	"github.com/networkservicemesh/sdk/pkg/tools/tracing"
+	"github.com/sirupsen/logrus"
+	"google.golang.org/grpc"
 
 	"github.com/networkservicemesh/cmd-nsc-init/internal/config"
 )
@@ -124,7 +116,7 @@ func main() {
 	if opentelemetry.IsEnabled() {
 		collectorAddress := rootConf.OpenTelemetryEndpoint
 		spanExporter := opentelemetry.InitSpanExporter(ctx, collectorAddress)
-                metricExporter := opentelemetry.InitOPTLMetricExporter(ctx, collectorAddress, 60*time.Second)
+		metricExporter := opentelemetry.InitOPTLMetricExporter(ctx, collectorAddress, 60*time.Second)
 		o := opentelemetry.Init(ctx, spanExporter, metricExporter, rootConf.Name)
 		defer func() {
 			if err := o.Close(); err != nil {
@@ -132,23 +124,6 @@ func main() {
 			}
 		}()
 	}
-
-	// ********************************************************************************
-	// Get a x509Source
-	// ********************************************************************************
-	source, err := workloadapi.NewX509Source(ctx)
-	if err != nil {
-		logger.Fatalf("error getting x509 source: %v", err.Error())
-	}
-	var svid *x509svid.SVID
-	svid, err = source.GetX509SVID()
-	if err != nil {
-		logger.Fatalf("error getting x509 svid: %v", err.Error())
-	}
-	logger.Infof("sVID: %q", svid.ID)
-
-	tlsClientConfig := tlsconfig.MTLSClientConfig(source, source, tlsconfig.AuthorizeAny())
-	tlsClientConfig.MinVersion = tls.VersionTLS12
 	// ********************************************************************************
 	// Dial to NSManager
 	// ********************************************************************************
@@ -164,14 +139,9 @@ func main() {
 			grpcfd.WithChainUnaryInterceptor(),
 			grpc.WithDefaultCallOptions(
 				grpc.WaitForReady(true),
-				grpc.PerRPCCredentials(token.NewPerRPCCredentials(spiffejwt.TokenGeneratorFunc(source, rootConf.MaxTokenLifetime))),
 			),
 			grpc.WithTransportCredentials(
-				grpcfd.TransportCredentials(
-					credentials.NewTLS(
-						tlsClientConfig,
-					),
-				),
+				grpcfd.TransportCredentials(insecure.NewCredentials()),
 			))...,
 	)
 	if err != nil {
@@ -190,7 +160,6 @@ func main() {
 			vfiomech.MECHANISM:   chain.NewNetworkServiceClient(vfio.NewClient()),
 			kernelmech.MECHANISM: chain.NewNetworkServiceClient(kernel.NewClient()),
 		}),
-		authorize.NewClient(),
 		sendfd.NewClient(),
 		excludedprefixes.NewClient(excludedprefixes.WithAwarenessGroups(rootConf.AwarenessGroups)),
 		networkservice.NewNetworkServiceClient(cc),
